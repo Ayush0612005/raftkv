@@ -1,7 +1,7 @@
 # RaftKV — notes for Claude Code
 
 Replicated, fault-tolerant key-value store on Raft, written from scratch in plain Java 25 (no Spring / no
-framework). Portfolio project (Sem 5, Aug–Dec 2027 plan; systems depth for a Germany MS application).
+framework).
 Owner: Ayush (GitHub `Ayush0612005`), repo `Ayush0612005/raftkv` (public).
 
 ## Current state
