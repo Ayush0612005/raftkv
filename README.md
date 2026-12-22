@@ -8,6 +8,10 @@ the same ground as the internals of etcd, Kafka's KRaft and replicated databases
 replication, a write-ahead log, crash recovery, exactly-once client semantics and log compaction. It is tested
 against injected faults and checked for linearizability.
 
+![A 3-node cluster loses its leader to kill -9, elects a new one, still returns the data, and the restarted node catches up](docs/images/failover-demo.gif)
+
+*Rendered from a real run of [`scripts/demo.sh`](scripts/demo.sh), with pauses added for reading.*
+
 Status: **all six phases complete**. See [Results](#results), [Quick start](#quick-start) and the per-phase
 reports in [`docs/`](docs).
 
