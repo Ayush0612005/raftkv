@@ -169,13 +169,6 @@ java -jar raftkv-bench/target/raftkv-bench.jar KvStateMachineBenchmark -f 1 -wi 
 the Markdown table and the two SVG charts. On Java 25, add `--sun-misc-unsafe-memory-access=allow` to silence
 Netty's warnings.
 
-## How this was built
-
-I built RaftKV with Claude Code as a coding assistant. I chose the scope, the phase gates and the safety rules in
-[`CLAUDE.md`](CLAUDE.md), and Claude Code wrote code and tests under my direction. Raft's behaviour follows Figure 2
-of the paper. Each phase had to pass its gate, including mutation checks, before the next one started; the reports
-are in [`docs/`](docs).
-
 ## Known limits
 
 - No Pre-Vote: a node rejoining after a partition has a higher term and forces one extra election (safe, briefly
