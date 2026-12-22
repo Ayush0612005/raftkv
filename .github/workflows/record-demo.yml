@@ -1,0 +1,23 @@
+name: record demo
+on:
+  push:
+    branches: [demo-recording]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: {distribution: temurin, java-version: '25'}
+      - run: ./mvnw -B -ntp -q package -DskipTests
+      - name: Record
+        run: |
+          python3 - <<'P'
+          import subprocess,time,json
+          t=time.time(); p=subprocess.Popen(['bash','scripts/demo.sh'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+          for l in p.stdout: print('REC '+json.dumps([round(time.time()-t,3),l.rstrip('\n')]),flush=True)
+          print('REC-EXIT',p.wait())
+          P
