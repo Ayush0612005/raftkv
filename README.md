@@ -15,6 +15,9 @@ against injected faults and checked for linearizability.
 Status: **all six phases complete**. See [Results](#results), [Quick start](#quick-start) and the per-phase
 reports in [`docs/`](docs).
 
+**Built with AI assistance (Claude Code).** I used Claude Code heavily for the code, tests and documentation.
+I directed the work, and reviewed and verified the results myself. Correctness is checked with fault-injection tests and a linearizability checker.
+
 ## Highlights
 
 - **Raft from the paper**: elections, log replication with accelerated backtracking, the §5.4.2 commit rule
