@@ -27,7 +27,10 @@ byte[] payload
 - **Append-only.** Even a log truncation (a follower dropping a conflicting suffix) is a record that is applied on
   replay. Nothing is rewritten in place, so a crash can only damage the tail.
 - **Recovery** replays records until the first one that is incomplete or fails its checksum, then truncates the file
-  there. That is safe because nothing after the last successful `fsync` was ever acknowledged to anyone.
+  there. That is safe after a crash because nothing after the last successful `fsync` was ever acknowledged to
+  anyone. It does not cover bit rot in records that were already synced.
+- **A failed `fsync` stops the node.** Retrying is not safe: the kernel may have dropped the unwritten pages and
+  report success the next time. `StorageFailureTest` checks that the node never acknowledges anything afterwards.
 - **Group commit.** `append` only buffers. `sync()` writes the buffer and calls `fsync` once. The leader's
   replicators call `syncLeaderLog()` before each send, so one `fsync` covers every entry proposed since the last
   one. This is what makes throughput scale with concurrent clients (measured in Phase 6).
@@ -64,5 +67,5 @@ suite is green.
 
 - A restarted node re-applies its whole log from index 1, and the WAL grows forever (Phase 5: snapshots).
 - Recovery reads the whole WAL into memory (fine while snapshots keep it small; limited to 2 GiB).
-- Directory `fsync` after creating the WAL is best effort (it works on Linux, which is the deployment target; on
-  Windows it is a no-op).
+- Directory `fsync` after creating the WAL is a no-op on Windows, which cannot open directories. On Linux, the
+  deployment target, a failure is an error.

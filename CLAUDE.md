@@ -47,4 +47,5 @@ Owner: Ayush (GitHub `Ayush0612005`), repo `Ayush0612005/raftkv` (public).
 ## Working style
 
 - Before modifying code: state the files, changes and acceptance criteria; keep changes small and staged.
-- Commit messages carry no Claude co-author or session trailers (owner's decision, 2026-10-21); push to `main`.
+- Commit messages carry no AI trailers; the README says openly that the project was built with Claude Code. Never
+  remove that note. Push to `main`.

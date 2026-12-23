@@ -41,8 +41,10 @@ the remaining entries. Only applied, and therefore committed, entries ever go in
 
 A crash between the two leaves a new snapshot next to the old WAL. Recovery drops the WAL entries the snapshot
 covers. It keeps the rest only if the WAL's entry at the snapshot index has the snapshot's term; otherwise the
-suffix conflicts with the snapshot (as after an InstallSnapshot) and is discarded. Both orders are unit-tested by
-writing only step 1 and reopening. A snapshot file with a bad checksum is refused rather than guessed around,
+suffix conflicts with the snapshot (as after an InstallSnapshot) and is discarded. Recovery then finishes step 2.
+Without that, new entries were appended behind the stale ones, and the *next* restart either refused to start ("WAL
+gap") or dropped entries the node had acknowledged. That was a real bug, found in a review after Phase 6 and fixed
+with two regression tests. The cases are unit-tested by writing only step 1, reopening, appending and reopening again. A snapshot file with a bad checksum is refused rather than guessed around,
 because it was written atomically, so damage means the media is corrupt.
 
 **InstallSnapshot (§7, Figure 13).** When a follower's `nextIndex` falls at or below the leader's snapshot index,

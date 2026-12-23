@@ -36,15 +36,18 @@ import java.util.zip.CRC32C;
  * since the last one: group commit).
  *
  * <p>Recovery reads records until the first one that is incomplete or fails its checksum. That is where a crash
- * interrupted a write (a torn write); the file is cut back to the last valid record. Nothing after a bad record was
- * ever acknowledged, because acknowledgements happen only after a successful sync.
+ * interrupted a write (a torn write); the file is cut back to the last valid record. After a crash, nothing behind
+ * the bad record was ever acknowledged, because acknowledgements happen only after a successful sync. Damage to
+ * records that were already synced (bit rot) looks the same and is not told apart: it would cut off acknowledged
+ * entries. Handling that needs repair from the other replicas, which RaftKV does not do.
  *
  * <p><b>Snapshots</b> ({@link #saveSnapshot}) take two steps, each made atomic by write-temp + fsync + rename:
  * (1) {@code snapshot.bin} = {@code long lastIncludedIndex, long lastIncludedTerm, int length, int crc32c, data};
  * (2) the WAL is rewritten to contain only the hard state and the entries after the snapshot. A crash between the
  * two leaves the new snapshot with the old WAL; recovery then drops WAL entries the snapshot covers, and keeps the
  * rest only if the WAL's entry at the snapshot index has the snapshot's term (otherwise that suffix conflicts with
- * the snapshot, as after an InstallSnapshot, and is discarded).
+ * the snapshot, as after an InstallSnapshot, and is discarded). It then finishes step 2, so that new entries are never
+ * appended behind stale ones.
  */
 public final class FileStorage implements RaftStorage {
 
@@ -93,6 +96,10 @@ public final class FileStorage implements RaftStorage {
             channel.position(fileBytes);
             if (created) {
                 syncDirectory(dir);
+            }
+            if (snapshot != null && !replay.entries.isEmpty()
+                    && replay.entries.getFirst().getIndex() <= snapshot.lastIncludedIndex()) {
+                rewriteWal(recovered.entries()); // a crash interrupted saveSnapshot between its two steps
             }
         } catch (IOException e) {
             throw new UncheckedIOException("cannot open storage in " + dir, e);
@@ -144,7 +151,8 @@ public final class FileStorage implements RaftStorage {
                 channel.force(false);
             }
         } catch (IOException e) {
-            // A failed fsync leaves the file in an unknown state; the only safe reaction is to stop the node.
+            // A failed fsync leaves the file in an unknown state, and retrying it can report success for data that
+            // was lost. The only safe reaction is to stop: RaftNode halts when storage throws.
             throw new UncheckedIOException("WAL sync failed", e);
         }
     }
@@ -156,24 +164,27 @@ public final class FileStorage implements RaftStorage {
             writeSnapshotFile(dir, snapshot, fsync);
 
             // 2. a fresh WAL holding only what the snapshot does not cover, swapped in atomically
-            ByteArrayOutputStream fresh = new ByteArrayOutputStream();
-            writeRecord(fresh, HARD_STATE, hardStatePayload(hardState));
-            for (LogEntry entry : entriesAfter) {
-                writeRecord(fresh, ENTRY, entry.toByteArray());
-            }
-            Path tmp = dir.resolve(WAL_FILE + ".tmp");
-            writeFile(tmp, fresh.toByteArray(), fsync);
-            channel.close();
-            Files.move(tmp, walPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            syncDirectory(dir);
-
+            rewriteWal(entriesAfter);
             buffer.reset(); // superseded: entriesAfter is the complete log after the snapshot
-            channel = openWal();
-            fileBytes = channel.size();
-            channel.position(fileBytes);
         } catch (IOException e) {
             throw new UncheckedIOException("saving snapshot failed", e);
         }
+    }
+
+    private void rewriteWal(List<LogEntry> entries) throws IOException {
+        ByteArrayOutputStream fresh = new ByteArrayOutputStream();
+        writeRecord(fresh, HARD_STATE, hardStatePayload(hardState));
+        for (LogEntry entry : entries) {
+            writeRecord(fresh, ENTRY, entry.toByteArray());
+        }
+        Path tmp = dir.resolve(WAL_FILE + ".tmp");
+        writeFile(tmp, fresh.toByteArray(), fsync);
+        channel.close();
+        Files.move(tmp, walPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        syncDirectory(dir);
+        channel = openWal();
+        fileBytes = channel.size();
+        channel.position(fileBytes);
     }
 
     /** Bytes in the log file (synced records only). */
@@ -357,12 +368,13 @@ public final class FileStorage implements RaftStorage {
         entries.add(entry);
     }
 
-    /** Makes renames and newly created files durable in their directory (POSIX); a no-op on Windows. */
-    private static void syncDirectory(Path dir) {
+    /** Makes renames and newly created files durable in their directory. Windows cannot open a directory: no-op. */
+    private static void syncDirectory(Path dir) throws IOException {
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            return;
+        }
         try (FileChannel d = FileChannel.open(dir, StandardOpenOption.READ)) {
             d.force(true);
-        } catch (IOException | UnsupportedOperationException e) {
-            // best effort
         }
     }
 

@@ -71,7 +71,9 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
     private boolean dirty;
     private long electionDeadlineNanos;
     private boolean started;
+    /** No longer takes part in the cluster: {@link #close} was called, or storage failed ({@link #durably}). */
     private boolean closed;
+    private boolean closeCalled;
     private Thread ticker;
     private Thread applier;
 
@@ -312,13 +314,33 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
     }
 
     private void persistHardState() {
-        storage.saveHardState(new HardState(currentTerm, votedFor)); // also syncs earlier log writes
+        durably(() -> storage.saveHardState(new HardState(currentTerm, votedFor))); // also syncs earlier log writes
         markSynced();
     }
 
     private void syncStorage() {
-        storage.sync();
+        durably(storage::sync);
         markSynced();
+    }
+
+    /**
+     * Runs a durable write. If it fails, the node stops for good: what is on disk is unknown, and a retried fsync can
+     * report success for data that was lost, so nothing this node says could be trusted. The cluster treats it as
+     * crashed; restarting the process recovers from what really is on disk. Lock held.
+     */
+    private void durably(Runnable write) {
+        try {
+            write.run();
+        } catch (RuntimeException | Error e) {
+            LOG.log(System.Logger.Level.ERROR, "node " + id + " stops: storage failed", e);
+            closed = true;
+            role = Role.FOLLOWER;
+            leaderId = NONE;
+            failPending(NONE);
+            replicatorWakeup.signalAll();
+            applierWakeup.signalAll();
+            throw e;
+        }
     }
 
     private void markSynced() {
@@ -501,7 +523,7 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
         lock.lock();
         try {
             if (closed) {
-                return RequestVoteResponse.newBuilder().setTerm(currentTerm).setVoteGranted(false).build();
+                throw new NodeStoppedException(id);
             }
             if (request.getTerm() > currentTerm) {
                 becomeFollower(request.getTerm());
@@ -525,8 +547,11 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
     public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
         lock.lock();
         try {
+            if (closed) {
+                throw new NodeStoppedException(id);
+            }
             AppendEntriesResponse.Builder response = AppendEntriesResponse.newBuilder();
-            if (closed || request.getTerm() < currentTerm) {
+            if (request.getTerm() < currentTerm) {
                 return response.setTerm(currentTerm).setSuccess(false).build();
             }
             // A valid leader exists for this term: candidates (and stale leaders) step down.
@@ -601,8 +626,11 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
     public InstallSnapshotResponse handleInstallSnapshot(InstallSnapshotRequest request) {
         lock.lock();
         try {
+            if (closed) {
+                throw new NodeStoppedException(id);
+            }
             InstallSnapshotResponse.Builder response = InstallSnapshotResponse.newBuilder();
-            if (closed || request.getTerm() < currentTerm) {
+            if (request.getTerm() < currentTerm) {
                 return response.setTerm(currentTerm).build();
             }
             becomeFollower(request.getTerm());
@@ -620,7 +648,7 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
             List<LogEntry> after = keepSuffix
                     ? log.slice(index + 1, log.lastIndex(), Integer.MAX_VALUE, Long.MAX_VALUE)
                     : List.of();
-            storage.saveSnapshot(s, after);
+            durably(() -> storage.saveSnapshot(s, after));
             if (keepSuffix) {
                 log.compactTo(index, term);
             } else {
@@ -736,7 +764,8 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
             }
             long term = log.termAt(appliedIndex);
             Snapshot s = new Snapshot(appliedIndex, term, data);
-            storage.saveSnapshot(s, log.slice(appliedIndex + 1, log.lastIndex(), Integer.MAX_VALUE, Long.MAX_VALUE));
+            durably(() -> storage.saveSnapshot(s,
+                    log.slice(appliedIndex + 1, log.lastIndex(), Integer.MAX_VALUE, Long.MAX_VALUE)));
             log.compactTo(appliedIndex, term);
             snapshot = s;
             markSynced(); // saveSnapshot made the whole remaining log durable
@@ -761,14 +790,15 @@ public final class RaftNode implements RaftRpcHandler, AutoCloseable {
 
     // ------------------------------------------------------------------------------------------------ close
 
-    /** Stops all threads. After close the node answers nothing useful; storage is closed. */
+    /** Stops all threads and closes storage. Later RPCs fail with {@link NodeStoppedException}. */
     @Override
     public void close() {
         lock.lock();
         try {
-            if (closed) {
+            if (closeCalled) {
                 return;
             }
+            closeCalled = true;
             closed = true;
             failPending(NONE);
             replicatorWakeup.signalAll();

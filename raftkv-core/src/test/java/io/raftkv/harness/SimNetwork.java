@@ -6,6 +6,7 @@ import io.raftkv.proto.InstallSnapshotRequest;
 import io.raftkv.proto.InstallSnapshotResponse;
 import io.raftkv.proto.RequestVoteRequest;
 import io.raftkv.proto.RequestVoteResponse;
+import io.raftkv.raft.NodeStoppedException;
 import io.raftkv.raft.RaftRpcHandler;
 import io.raftkv.raft.RaftTransport;
 import io.raftkv.raft.RpcException;
@@ -127,7 +128,12 @@ public final class SimNetwork {
             sleep(random.nextInt(100));
             throw new RpcException("node " + to + " unreachable from " + from);
         }
-        T response = invocation.apply(handler);
+        T response;
+        try {
+            response = invocation.apply(handler);
+        } catch (NodeStoppedException e) {
+            throw new RpcException(e.getMessage());
+        }
         if (!canTalk(from, to) || !handlers.containsKey(from)) {
             throw new RpcException("reply lost");
         }

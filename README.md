@@ -2,11 +2,12 @@
 
 [![ci](https://github.com/Ayush0612005/raftkv/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayush0612005/raftkv/actions/workflows/ci.yml)
 
-A replicated, fault-tolerant key-value store built from scratch on the
-[Raft consensus algorithm](https://raft.github.io/raft.pdf), in plain Java 25 with no framework. RaftKV covers
-the same ground as the internals of etcd, Kafka's KRaft and replicated databases: leader election, log
-replication, a write-ahead log, crash recovery, exactly-once client semantics and log compaction. It is tested
-against injected faults and checked for linearizability.
+A replicated, fault-tolerant key-value store on the
+[Raft consensus algorithm](https://raft.github.io/raft.pdf), in plain Java 25 with no Raft library and no framework.
+It implements the core that systems such as etcd and Kafka's KRaft are built on: leader election, log
+replication, a write-ahead log, crash recovery, deduplicated client retries and log compaction. It is a learning
+project, not a production database: see [Known limits](#known-limits). It is tested against injected faults and
+checked for linearizability.
 
 ![A 3-node cluster loses its leader to kill -9, elects a new one, still returns the data, and the restarted node catches up](docs/images/failover-demo.gif)
 
@@ -16,17 +17,19 @@ Status: **all six phases complete**. See [Results](#results), [Quick start](#qui
 reports in [`docs/`](docs).
 
 **Built with AI assistance (Claude Code).** I used Claude Code heavily for the code, tests and documentation.
-I directed the work, and reviewed and verified the results myself. Correctness is checked with fault-injection tests and a linearizability checker.
+I directed the work, and reviewed and verified the results myself. Correctness is checked with fault-injection tests
+and a linearizability checker.
 
 ## Highlights
 
 - **Raft from the paper**: elections, log replication with accelerated backtracking, the §5.4.2 commit rule
   with a no-op on election, persistence, snapshots and InstallSnapshot. Single lock per node; RPCs on
   **virtual threads**.
-- **Own storage engine**: an append-only WAL with CRC32C records, group-commit `fsync` and torn-write recovery,
-  plus atomic snapshot files. A crash at any point recovers (unit-tested by cutting files mid-write).
-- **Exactly-once, linearizable KV**: GET/PUT/DELETE all go through the log; a per-client dedup table, carried in
-  snapshots, makes retries safe.
+- **Own write-ahead log**: append-only, with CRC32C records, group-commit `fsync` and torn-write recovery, plus
+  atomic snapshot files. Recovery is unit-tested with torn records and with a crash between the two snapshot steps;
+  a failed `fsync` stops the node.
+- **Linearizable KV, exactly-once retries**: GET/PUT/DELETE all go through the log; a per-client dedup table, carried
+  in snapshots, means a command retried by the client library is applied once.
 - **Tested like a distributed system**:
   - an in-process network that drops, delays, reorders and partitions messages, and crashes nodes, running
     MIT 6.5840-style tests (Figure 8, unreliable churn);
@@ -68,10 +71,11 @@ All points (1–128 clients): [`docs/bench/results.md`](docs/bench/results.md). 
 - **5 nodes are 7–28% slower than 3** (about 25% under heavy load): each write needs 3 acknowledgements instead of 2, and the leader
   replicates to 4 followers instead of 2, on the same 8 CPUs. In return, the cluster survives 2 failures
   instead of 1.
-- **p99 jumps at 128 clients** (≈31 ms for both sizes): CPU saturation on the shared laptop, with 4–6 JVMs and
-  128 client threads on 8 logical CPUs. It is not a protocol limit.
+- **p99 jumps at 128 clients** (≈31 ms for both sizes). CPU saturation on the shared laptop, with 4–6 JVMs and
+  128 client threads on 8 logical CPUs, is the likely cause; it was not profiled.
 
-**Micro-benchmarks (JMH)**, [`docs/bench/jmh.txt`](docs/bench/jmh.txt):
+**Micro-benchmarks (JMH)**, one fork with 2–3 short iterations, so indicative only:
+[`docs/bench/jmh.txt`](docs/bench/jmh.txt)
 
 | Benchmark | Result |
 | --- | ---: |
@@ -81,18 +85,19 @@ All points (1–128 clients): [`docs/bench/results.md`](docs/bench/results.md). 
 | KV state machine apply (PUT / GET, incl. decode + dedup) | 1.9M / 2.0M ops/s |
 | Snapshot serialize / restore, 100,000 keys | 63 ms / 33 ms |
 
-The state machine is ~100x faster than the WAL: **durability and consensus are the cost, not the map.**
+The state machine alone applies ~1.9M writes/s, over 100x the cluster's best 16K: **durability and consensus are
+the cost, not the map.**
 
 ## Testing
 
 | Layer | What runs | Where |
 | --- | --- | --- |
-| Unit | log, WAL recovery (torn writes, corrupt records, crash between snapshot steps), KV + dedup, the checker itself | CI job `unit` |
+| Unit | log, WAL recovery (torn writes, corrupt records, crash between snapshot steps), a failing disk, KV + dedup, the checker itself | CI job `unit` |
 | Fault injection | 5 suites on a simulated network that drops, delays, reorders, partitions and crashes: election, replication, persistence (Figure 8), snapshots, linearizability | CI job `fault injection`, **run twice in parallel** on every push |
 | Real gRPC | 3 nodes in one JVM over localhost: leader crash/restart, InstallSnapshot, CLI | CI job `unit` |
 | Real cluster | [`scripts/chaos.sh`](scripts/chaos.sh): 3 containers; `kill -9` the leader, restart it, partition a follower, partition the leader; checks no committed write is lost and every node catches up | CI job `docker cluster chaos test` |
 
-79 JUnit tests plus the chaos script. Each phase report lists its **mutation checks**: a safety rule removed on
+83 JUnit tests plus the chaos script. Each phase report lists its **mutation checks**: a safety rule removed on
 purpose (e.g. fsync before acknowledging, the dedup table in snapshots) and the tests that caught it.
 
 ## Build phases
@@ -181,6 +186,13 @@ Netty's warnings.
 - One AppendEntries in flight per follower (no pipelining); the leader's own fsync is not overlapped with
   replication (§10.2.1).
 - Snapshots are sent in one message (≤ 64 MiB) and taken while the applier waits.
+- Exactly-once covers retries inside one client object. If an operation times out, or the client process restarts, the
+  caller cannot tell whether the last write was applied. Dedup sessions are never expired, so the table grows with the
+  number of clients.
+- The checksums cut off a torn tail after a crash. Bit rot in older, already synced WAL records is not repaired from
+  the other replicas.
+- A node whose disk fails stops taking part and must be restarted by hand or by a supervisor.
+- No TLS or authentication on the gRPC ports: run it on a trusted network only.
 
 ## References
 

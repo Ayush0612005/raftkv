@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 
 /** {@code raftkv} command line: run a node, or talk to a cluster. */
-@Command(name = "raftkv", mixinStandardHelpOptions = true, version = "raftkv 0.1.0",
+@Command(name = "raftkv", mixinStandardHelpOptions = true, version = "raftkv 1.0.1-SNAPSHOT",
         description = "Replicated key-value store on Raft.",
         subcommands = {Main.Server.class, Main.Get.class, Main.Put.class, Main.Delete.class, Main.Status.class})
 public final class Main {

@@ -203,6 +203,45 @@ class FileStorageTest {
         }
     }
 
+    /**
+     * The same crash, but the node then keeps running and restarts again. Recovery must finish the interrupted WAL
+     * rewrite: new entries appended behind the stale ones would leave a gap (the node could not start any more).
+     */
+    @Test
+    void logStaysUsableAfterCrashWhileInstallingSnapshotBeyondTheLog() throws IOException {
+        try (FileStorage storage = new FileStorage(dir)) {
+            storage.saveHardState(new HardState(3, 2));
+            storage.append(entries(1, 10, 2));
+            storage.sync();
+        }
+        FileStorage.writeSnapshotFile(dir, snapshot(50, 3, "s"), true); // step 1 only
+        try (FileStorage storage = new FileStorage(dir)) {
+            storage.append(entries(51, 52, 3));
+            storage.sync();
+        }
+        try (FileStorage storage = new FileStorage(dir)) {
+            assertEquals(new HardState(3, 2), storage.load().hardState());
+            assertEquals(entries(51, 52, 3), storage.load().entries());
+        }
+    }
+
+    /** As above, with a stale WAL that ends exactly at the snapshot: no gap, so acknowledged entries vanished. */
+    @Test
+    void entriesAckedAfterCrashDuringConflictingSnapshotSurvive() throws IOException {
+        try (FileStorage storage = new FileStorage(dir)) {
+            storage.append(entries(1, 6, 2));
+            storage.sync();
+        }
+        FileStorage.writeSnapshotFile(dir, snapshot(6, 3, "s"), true);
+        try (FileStorage storage = new FileStorage(dir)) {
+            storage.append(entries(7, 8, 3));
+            storage.sync();
+        }
+        try (FileStorage storage = new FileStorage(dir)) {
+            assertEquals(entries(7, 8, 3), storage.load().entries());
+        }
+    }
+
     @Test
     void corruptSnapshotIsRefused() throws IOException {
         try (FileStorage storage = new FileStorage(dir)) {
